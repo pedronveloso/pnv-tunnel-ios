@@ -60,6 +60,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private var chinaRoutes: MainlandChinaRoutes?
     /// Bumped per change to the direct websites, so only the newest lookup applies.
     private var directSitesEpoch = 0
+    /// The list the newest lookup was for.
+    private var lookedUpSites: DirectSites?
     private var interactive = false
     private var credentials = SavedCredentials()
     private var savePassword = false
@@ -132,12 +134,13 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             reply?(nil)
             return
         }
+        lookedUpSites = sites
         SiteResolver.resolve(sites.activeHosts) { fresh in
             self.queue.async { self.applyDirectSites(fresh, epoch: epoch, tries: 0, reply: reply) }
         }
     }
 
-    private func applyDirectSites(_ fresh: [String: [String]], epoch: Int, tries: Int, reply: ((Data?) -> Void)?) {
+    private func applyDirectSites(_ fresh: [String: SiteAnswer], epoch: Int, tries: Int, reply: ((Data?) -> Void)?) {
         guard tunFD >= 0, !stopping else {
             reply?(nil)
             return
@@ -147,14 +150,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             reply?(Data([1]))
             return
         }
-        // Wait out a reconnect or another change to the settings.
+        // Wait out a reconnect or another change to the settings. The app hears after
+        // 10 s that it hasn't applied yet; the change still applies once it can.
         if reasserting || applyingSettings {
-            guard tries < 20 else {
-                reply?(nil)
-                return
-            }
+            if tries == 20 { reply?(nil) }
             queue.asyncAfter(deadline: .now() + 0.5) {
-                self.applyDirectSites(fresh, epoch: epoch, tries: tries + 1, reply: reply)
+                self.applyDirectSites(fresh, epoch: epoch, tries: tries + 1, reply: tries < 20 ? reply : nil)
             }
             return
         }
@@ -172,6 +173,13 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             if applied { self.log("Direct websites changed: \(addresses.count) addresses go direct") }
             reply?(applied ? Data([1]) : nil)
         }
+    }
+
+    /// The list may have changed while connecting, when the app has no one to tell.
+    /// Call on `queue` once the tunnel is up.
+    private func catchUpDirectSites() {
+        guard !profile.routing.custom, let sites = loadDirectSites(), sites != lookedUpSites else { return }
+        updateDirectSites(profileID: profile.id, reply: nil)
     }
 
     /// Re-applies the current gateway settings with these exclusions. Call on `queue`,
@@ -204,7 +212,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     }
 
     /// Stores fresh lookups; a site that found nothing keeps its last answers.
-    private func remember(_ fresh: [String: [String]]) -> DirectAddresses {
+    private func remember(_ fresh: [String: SiteAnswer]) -> DirectAddresses {
         var found = DirectSitesStore.found(profileID: profile.id)
         let before = found
         found.remember(fresh)
@@ -216,9 +224,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     /// tunnel is installed. Blocks for a few seconds at most.
     private func lookUpDirectSites() -> [VPNSubnet] {
         // With chosen networks only, there is nothing to leave out.
-        guard !profile.routing.custom, let sites = loadDirectSites(), sites.enabled else { return [] }
+        guard !profile.routing.custom, let sites = loadDirectSites() else { return [] }
+        lookedUpSites = sites
+        guard sites.enabled else { return [] }
         let done = DispatchSemaphore(value: 0)
-        var fresh: [String: [String]] = [:]
+        var fresh: [String: SiteAnswer] = [:]
         SiteResolver.resolve(sites.activeHosts) {
             fresh = $0
             done.signal()
@@ -550,6 +560,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 return done(self.failure("Cancelled."))
             }
             let protected = TunnelRoutes.protectedRoutes(in: settings).map(\.address)
+            let included = TunnelRoutes.includedRoutes(in: settings).map { "\($0.address)/\($0.prefix)" }
             self.setTunnelNetworkSettings(self.settings(settings, service: [], sites: self.siteAddresses)) { error in
                 self.queue.async {
                     if error == nil {
@@ -567,7 +578,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                     return done(self.failure("Couldn't find the tunnel interface."))
                 }
                 self.sessionLock.withLock {
-                    self.snapshot = TunnelSnapshot(address: address, connectedAt: Date(), protectedRouteAddresses: protected)
+                    self.snapshot = TunnelSnapshot(address: address, connectedAt: Date(), protectedRouteAddresses: protected,
+                                                   includedRoutes: included)
                 }
                 self.log("Connected")
                 self.sessionLock.withLock { if !self._stopping { RunMarker.set() } } // see stopTunnel
@@ -575,6 +587,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 self.queue.async {
                     self.tunFD = fd
                     self.watchNetwork()
+                    self.catchUpDirectSites()
                     self.run(s)
                 }
             }
@@ -1023,6 +1036,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                     self.sessionLock.withLock {
                         self.snapshot?.address = addresses.joined(separator: " · ")
                         self.snapshot?.protectedRouteAddresses = protected
+                        self.snapshot?.includedRoutes = TunnelRoutes.includedRoutes(in: want.settings)
+                            .map { "\($0.address)/\($0.prefix)" }
                     }
                 }
                 guard let s = self.session else { return } // between connections: the rejoin applies its own

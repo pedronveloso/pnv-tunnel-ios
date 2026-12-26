@@ -21,15 +21,25 @@ struct DirectAddresses: Codable, Equatable {
     var lookedUpAt: Date?
     var hosts: [String: [String]] = [:]
 
-    /// A site that found nothing this time keeps what it had.
-    mutating func remember(_ fresh: [String: [String]], at date: Date = Date()) {
+    /// A site that found nothing this time keeps what it had. One whose lookup ran out
+    /// of time only adds to it, since part of the answer may be missing.
+    mutating func remember(_ fresh: [String: SiteAnswer], at date: Date = Date()) {
         var answered = false
-        for (host, addresses) in fresh where !addresses.isEmpty {
-            hosts[host] = addresses
+        for (host, answer) in fresh where !answer.addresses.isEmpty {
+            var addresses = answer.addresses
+            if !answer.complete { addresses += (hosts[host] ?? []).filter { !addresses.contains($0) } }
+            hosts[host] = Array(addresses.prefix(DirectSites.maximumAddressesPerSite))
             answered = true
         }
         if answered { lookedUpAt = date }
     }
+}
+
+/// What one lookup of a site found.
+struct SiteAnswer: Equatable {
+    var addresses: [String]
+    /// Every name asked answered, or said it doesn't exist, in time.
+    var complete = true
 }
 
 /// A profile's direct websites. Names are never matched against traffic: they are
@@ -40,6 +50,8 @@ struct DirectSites: Codable, Equatable {
 
     static let maximumSites = 128
     static let maximumAddresses = 256
+    /// What one name may resolve to, so a bad answer can't take much out of the VPN.
+    static let maximumAddressesPerSite = 16
     static let blockPrefix4 = 24
     static let blockPrefix6 = 48
 
@@ -75,14 +87,21 @@ struct DirectSites: Codable, Equatable {
     /// The ranges to leave out of the tunnel for `addresses`. A block holding an address
     /// that must stay in the tunnel (a DNS server, the gateway) is never excluded: the
     /// single addresses in it are, instead.
-    static func ranges(_ addresses: [VPNSubnet], protected: Set<VPNSubnet>) -> [VPNSubnet] {
+    ///
+    /// Likewise a block that overlaps one of the gateway's own ranges (`included`): a
+    /// longer exclusion would take the rest of that range's neighbours out of the VPN.
+    static func ranges(_ addresses: [VPNSubnet], protected: Set<VPNSubnet>,
+                       included: [VPNSubnet] = []) -> [VPNSubnet] {
+        // Halves and other huge ranges are a way of sending everything, not a network.
+        let networks = included.filter { $0.prefix >= ($0.ipv6 ? 12 : 8) }
         var seen = Set<VPNSubnet>()
         var result: [VPNSubnet] = []
         for host in addresses {
             let block = block(host)
             let holdsProtected = protected.contains { block.contains($0) }
             if holdsProtected, protected.contains(where: { host.contains($0) || $0.contains(host) }) { continue }
-            let range = holdsProtected ? host : block
+            let overlapsIncluded = networks.contains { block.contains($0) || $0.contains(block) }
+            let range = holdsProtected || overlapsIncluded ? host : block
             if seen.insert(range).inserted { result.append(range) }
         }
         return result

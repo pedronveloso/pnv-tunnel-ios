@@ -74,6 +74,21 @@ enum TunnelRoutes {
         return Set(addresses.compactMap(VPNSubnet.init))
     }
 
+    /// What these settings send into the tunnel by name, rather than by default.
+    static func includedRoutes(in settings: NEPacketTunnelNetworkSettings) -> [VPNSubnet] {
+        let v4 = (settings.ipv4Settings?.includedRoutes ?? []).map {
+            VPNSubnet("\($0.destinationAddress)/\(prefix($0.destinationSubnetMask))")
+        }
+        let v6 = (settings.ipv6Settings?.includedRoutes ?? []).map {
+            VPNSubnet("\($0.destinationAddress)/\($0.destinationNetworkPrefixLength.intValue)")
+        }
+        return (v4 + v6).compactMap { $0 }.filter { $0.prefix > 0 }
+    }
+
+    private static func prefix(_ mask: String) -> Int {
+        mask.split(separator: ".").reduce(0) { $0 + (UInt8($1) ?? 0).nonzeroBitCount }
+    }
+
     /// `base` with more destinations left out: the mainland China service addresses, one
     /// each, and the direct websites, by block. Only ever adds exclusions.
     static func adding(to base: NEPacketTunnelNetworkSettings, serviceRoutes: Set<VPNSubnet>,
@@ -82,7 +97,7 @@ enum TunnelRoutes {
         guard !serviceRoutes.isEmpty || !siteAddresses.isEmpty else { return base }
         let protected = protectedRoutes(in: base)
         let extra = Set(serviceRoutes.subtracting(protected))
-            .union(DirectSites.ranges(siteAddresses, protected: protected))
+            .union(DirectSites.ranges(siteAddresses, protected: protected, included: includedRoutes(in: base)))
             .sorted { ($0.address, $0.prefix) < ($1.address, $1.prefix) }
 
         let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: base.tunnelRemoteAddress)

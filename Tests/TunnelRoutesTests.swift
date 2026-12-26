@@ -142,9 +142,31 @@ final class TunnelRoutesTests: XCTestCase {
         var found = DirectAddresses(lookedUpAt: .distantPast, hosts: ["a.example.cn": ["93.184.216.34"]])
         found.remember([:])
         XCTAssertEqual(found.lookedUpAt, .distantPast)
-        found.remember(["b.example.cn": ["93.184.216.35"], "a.example.cn": []])
+        found.remember(["b.example.cn": SiteAnswer(addresses: ["93.184.216.35"]),
+                        "a.example.cn": SiteAnswer(addresses: [])])
         XCTAssertEqual(found.hosts, ["a.example.cn": ["93.184.216.34"], "b.example.cn": ["93.184.216.35"]])
         XCTAssertNotEqual(found.lookedUpAt, .distantPast)
+        // Half an answer adds; a whole one replaces.
+        found.remember(["a.example.cn": SiteAnswer(addresses: ["93.184.216.40"], complete: false)])
+        XCTAssertEqual(found.hosts["a.example.cn"], ["93.184.216.40", "93.184.216.34"])
+        found.remember(["a.example.cn": SiteAnswer(addresses: ["93.184.216.41"])])
+        XCTAssertEqual(found.hosts["a.example.cn"], ["93.184.216.41"])
+        found.remember(["a.example.cn": SiteAnswer(addresses: (1...40).map { "93.184.216.\($0)" })])
+        XCTAssertEqual(found.hosts["a.example.cn"]?.count, DirectSites.maximumAddressesPerSite)
+    }
+
+    func testSiteBlockNeverWidensOverTheGatewaysOwnRanges() {
+        var cfg = gateway
+        cfg.includes = ["131.107.0.0/255.255.0.0", "198.51.101.0/255.255.255.0"]
+        let base = TunnelRoutes.settings(cfg, routing: .init(), server: "vpn.example.com", chinaRoutes: nil)
+        let merged = TunnelRoutes.adding(to: base, serviceRoutes: [],
+                                         siteAddresses: [VPNSubnet("131.107.5.9")!, VPNSubnet("198.51.101.7")!,
+                                                         VPNSubnet("151.101.1.140")!])
+        XCTAssertEqual(excluded(merged), subnets("131.107.5.9/32", "198.51.101.7/32", "151.101.1.0/24"))
+        // Two halves mean everything, not a network to keep whole.
+        let all = DirectSites.ranges([VPNSubnet("151.101.1.140")!], protected: [],
+                                     included: [VPNSubnet("128.0.0.0/1")!])
+        XCTAssertEqual(all, [VPNSubnet("151.101.1.0/24")!])
     }
 
     func testSavedRoutesAreMigratedWithoutLosingAny() {

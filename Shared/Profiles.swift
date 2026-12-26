@@ -182,6 +182,8 @@ struct TunnelSnapshot: Codable {
     var received: UInt64 = 0
     var sent: UInt64 = 0
     var protectedRouteAddresses: [String]?
+    /// The ranges the gateway routes through the VPN by name (split tunneling).
+    var includedRoutes: [String]?
 }
 
 enum TunnelMessage: Codable {

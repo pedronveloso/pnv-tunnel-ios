@@ -42,9 +42,8 @@ struct DirectSitesView: View {
         Set((vpn.snapshot?.protectedRouteAddresses ?? []).compactMap(VPNSubnet.init))
     }
 
-    /// The ranges the sites in use leave out of the tunnel.
-    private var covered: [VPNSubnet] {
-        DirectSites.ranges(sites.addresses(found), protected: protected)
+    private var included: [VPNSubnet] {
+        (vpn.snapshot?.includedRoutes ?? []).compactMap(VPNSubnet.init)
     }
 
     private var listedResults: [RouteProbe.Result] {
@@ -425,7 +424,8 @@ struct DirectSitesView: View {
         guard sites.enabled || !sites.sites.isEmpty, let route = VPNSubnet(address) else { return false }
         var list = sites
         list.enabled = true
-        return DirectSites.ranges(list.addresses(found), protected: protected).contains { $0.contains(route) }
+        return DirectSites.ranges(list.addresses(found), protected: protected, included: included)
+            .contains { $0.contains(route) }
     }
 
     /// Through the VPN, at a public address that can be left out and isn't yet.

@@ -37,6 +37,7 @@ final class VPNController: ObservableObject {
     private var polling: Task<Void, Never>?
     private var initialServiceRefresh: Task<Void, Never>?
     private var serviceRefreshSession: Date?
+    private var observedServiceRoutes: (connectedAt: Date, addresses: Set<String>)?
     private var previousSample: (TunnelSnapshot, Date)?
     private var submittedPromptID: UUID?
     private static let privacyDisclosureKey = "acceptedVPNPrivacyDisclosureV1"
@@ -119,7 +120,9 @@ final class VPNController: ObservableObject {
     /// Asks the tunnel to take the profile's changed direct websites. False if it's
     /// connected with this profile and couldn't.
     func applyDirectSites(profileID: UUID) async -> Bool {
-        guard isConnected, let active = activeProfile, active.id == profileID else { return true }
+        // While connecting, the tunnel checks the list itself once it's up.
+        guard isConnected || status == .reasserting, let active = activeProfile,
+              active.id == profileID else { return true }
         guard !active.routing.custom else { return true }
         let applied = await message(.updateDirectSites(profileID: profileID)) == Data([1])
         // The mainland service addresses include the listed sites: look them up again, so
@@ -127,7 +130,21 @@ final class VPNController: ObservableObject {
         guard applied, let session = directRouteSession, session.profileID == profileID else { return applied }
         await initialServiceRefresh?.value
         let addresses = await resolvedServiceAddresses(profileID: profileID)
-        return await updateMainlandServiceRoutes(addresses.sorted(), session: session)
+        // A failed lookup must not clear the routes already there. Either way the list
+        // itself has applied.
+        if !addresses.isEmpty {
+            _ = await updateMainlandServiceRoutes(serviceAddresses(addresses, session: session), session: session)
+        }
+        return true
+    }
+
+    /// `addresses` with those a test saw going through the VPN on this connection, which
+    /// a fresh lookup may not return.
+    private func serviceAddresses(_ addresses: Set<String>, session: RouteTestSession) -> [String] {
+        let observed = observedServiceRoutes?.connectedAt == session.connectedAt
+            ? observedServiceRoutes?.addresses ?? [] : []
+        let rest = addresses.subtracting(observed).sorted()
+        return Array((observed.sorted() + rest).prefix(MainlandChinaRoutes.maximumServiceAddresses))
     }
 
     private func resolvedServiceAddresses(profileID: UUID) async -> Set<String> {
@@ -145,7 +162,8 @@ final class VPNController: ObservableObject {
               session.address == snapshot.address else { return ([], false) }
         let hosts = MainlandChinaRoutes.presets.map(\.1)
         let vpnAddresses = RouteProbe.vpnAddresses(snapshot.address)
-        var routes = await resolvedServiceAddresses(profileID: session.profileID)
+        var routes = Set(serviceAddresses(await resolvedServiceAddresses(profileID: session.profileID),
+                                          session: session))
         var observations: [RouteProbe.Result] = []
         var updated = false
 
@@ -166,6 +184,10 @@ final class VPNController: ObservableObject {
                 }
             }
             guard next != routes else { break }
+            var observed = observedServiceRoutes?.connectedAt == session.connectedAt
+                ? observedServiceRoutes?.addresses ?? [] : []
+            observed.formUnion(next.subtracting(routes))
+            observedServiceRoutes = (session.connectedAt, observed)
             routes = next
         }
         if observations.isEmpty, !Task.isCancelled, session == directRouteSession {
