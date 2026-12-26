@@ -46,6 +46,12 @@ xcodegen generate
 xcodebuild -project PNVTunnel.xcodeproj -scheme PNVTunnelTests -destination 'platform=iOS Simulator,name=iPhone 17' test
 ```
 
+## Continuous integration
+
+Every pull request, and every push to `main`, runs `.github/workflows/ci.yml`: the unit tests, then an unsigned build of the app and its extensions. The built OpenSSL and OpenConnect libraries are cached until `Vendor/build-deps.sh` or a patch changes.
+
+`.github/workflows/opencode-review.yml` adds an advisory AI review to pull requests from repository members (not drafts, forks or bots). It needs an `OPENCODE_API_KEY` repository secret and does nothing without it. Dependabot updates the pinned GitHub Actions monthly; OpenSSL, OpenConnect and XcodeGen are updated by hand.
+
 ## License notices and rebuilding
 
 The original ConnectAnytime app uses the MIT license. PNV Tunnel statically links OpenConnect (LGPL-2.1) and OpenSSL (Apache-2.0). Their notices are bundled in the app under **About → Credits & Licenses → License notices**.

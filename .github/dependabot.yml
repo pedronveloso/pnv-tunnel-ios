@@ -1,0 +1,13 @@
+version: 2
+
+updates:
+  # Actions are pinned to a commit SHA. Dependabot updates the SHA and the version comment after it.
+  # OpenSSL, OpenConnect (Vendor/build-deps.sh) and XcodeGen (CI) are pinned by checksum
+  # and are not covered: update them by hand.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      github-actions:
+        patterns: ["*"]
