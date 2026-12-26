@@ -6,6 +6,10 @@ Add a server by address, select a bundled CyberFly list, or preview an AnyConnec
 
 [Website](https://tunnel.pnvdigital.com/) · [Privacy Policy](https://tunnel.pnvdigital.com/privacy/) · [License notices](App/Licenses)
 
+## Live Activity
+
+While connected, the Lock Screen and Dynamic Island show the status, totals, speed and a Disconnect button. Turn it off in **Settings**. Only the app can update it (the packet tunnel extension cannot, and there is no push server), so speed and the running time show only while the app is open. In the background it shows what was last read and when. If the VPN stops while the app isn’t running, the activity stays until you next open the app. iOS ends a Live Activity after eight hours; opening the app starts a new one.
+
 ## Mainland China routing
 
 In a profile’s **Routing** screen, select **Mainland China goes direct**, save, and reconnect. Listed IPv4 and IPv6 destinations use the regular connection, along with individual addresses observed for Alipay, Taobao, Douyin, JD.com, QQ, and Meituan. Other destinations follow the VPN gateway’s routes, and the gateway’s DNS settings still apply. The rule applies to destination IPs across apps, so an app can use the VPN for endpoints outside the list.

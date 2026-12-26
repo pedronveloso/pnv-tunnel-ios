@@ -24,6 +24,8 @@
 	<string>$(KEYCHAIN_GROUP)</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>PNV Tunnel uses local network access when you test a destination on your local network.</string>
+	<key>NSSupportsLiveActivities</key>
+	<true/>
 	<key>PNVAppBundleID</key>
 	<string>$(PNV_APP_BUNDLE_ID)</string>
 	<key>PNVAppName</key>
