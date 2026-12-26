@@ -10,7 +10,7 @@ The app saves VPN profiles and preferences on your device. The iOS Keychain stor
 
 ## Logs and external requests
 
-Recent connection logs stay on your device. You can clear them or choose to copy or share them. Review a log before sharing because it can include a gateway address or other connection details. Importing or refreshing an online server list contacts the list provider. Refreshing the optional mainland China route list contacts its public source on GitHub. Network check links open third-party sites in your browser when you tap them. Route tests open a TCP connection to the selected destination and show the connection addresses on your device.
+Recent connection logs stay on your device. You can clear them or choose to copy or share them. Review a log before sharing because it can include a gateway address or other connection details. Importing or refreshing an online server list contacts the list provider. Refreshing the optional mainland China route list contacts its public source on GitHub. Network check links open third-party sites in your browser when you tap them. Route tests open a TCP connection to the selected destination and show the connection addresses on your device. If you turn on Direct websites, the app looks up the listed names with your Wi-Fi or cellular network’s DNS, outside the VPN, when it connects and when you change the list, so that network can see those names. The list and the addresses found stay on your device.
 
 ## Your choices
 

@@ -42,7 +42,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     // replacing DNS answers also removes exclusions that are no longer needed.
     private var gatewaySettings: NEPacketTunnelNetworkSettings?
     private var serviceRoutes: Set<VPNSubnet> = []
-    private var savedDirectRoutes: Set<VPNSubnet> = []
+    /// The addresses of the profile's direct websites, left out by block.
+    private var siteAddresses: [VPNSubnet] = []
 
     private struct WantedSettings {
         let key: String
@@ -57,6 +58,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private var server = ""
     private var profile = VPNProfile()
     private var chinaRoutes: MainlandChinaRoutes?
+    /// Bumped per change to the direct websites, so only the newest lookup applies.
+    private var directSitesEpoch = 0
     private var interactive = false
     private var credentials = SavedCredentials()
     private var savePassword = false
@@ -79,6 +82,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             }
             return
         }
+        if case .updateDirectSites(let profileID) = message {
+            queue.async { self.updateDirectSites(profileID: profileID, reply: completionHandler) }
+            return
+        }
         let reply: Data? = sessionLock.withLock {
             switch message {
             case .status:
@@ -89,7 +96,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 answer = response
                 promptSignal?.signal()
                 return Data([1])
-            case .updateMainlandServiceRoutes, nil: return nil
+            case .updateMainlandServiceRoutes, .updateDirectSites, nil: return nil
             }
         }
         completionHandler?(reply)
@@ -99,71 +106,133 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                                      reply: ((Data?) -> Void)?) {
         guard chinaRoutes != nil, profile.id == profileID,
               sessionLock.withLock({ snapshot?.connectedAt == connectedAt }),
-              tunFD >= 0, !stopping, !reasserting, !applyingSettings, let gatewaySettings,
-              (addresses?.count ?? 0) <= MainlandChinaRoutes.maximumServiceAddresses,
-              let saved = try? loadSavedDirectRoutes() else {
+              tunFD >= 0, !stopping, !reasserting, !applyingSettings,
+              (addresses?.count ?? 0) <= MainlandChinaRoutes.maximumServiceAddresses else {
             reply?(nil)
             return
         }
         let routes = addresses.map { Set($0.compactMap(MainlandChinaRoutes.serviceHostRoute)) } ?? serviceRoutes
-        if routes == serviceRoutes, saved == savedDirectRoutes { reply?(Data([1])); return }
+        if routes == serviceRoutes { reply?(Data([1])); return }
+        apply(serviceRoutes: routes, siteAddresses: siteAddresses) { applied in
+            if applied { self.log("Refreshed mainland service routes (\(routes.count) DNS or test addresses)") }
+            reply?(applied ? Data([1]) : nil)
+        }
+    }
 
+    /// The app changed the direct websites: look them up again and apply them to this
+    /// connection. Call on `queue`.
+    private func updateDirectSites(profileID: UUID, reply: ((Data?) -> Void)?) {
+        guard profile.id == profileID, tunFD >= 0, !stopping else {
+            reply?(nil)
+            return
+        }
+        directSitesEpoch += 1
+        let epoch = directSitesEpoch
+        guard let sites = loadDirectSites() else {
+            reply?(nil)
+            return
+        }
+        SiteResolver.resolve(sites.activeHosts) { fresh in
+            self.queue.async { self.applyDirectSites(fresh, epoch: epoch, tries: 0, reply: reply) }
+        }
+    }
+
+    private func applyDirectSites(_ fresh: [String: [String]], epoch: Int, tries: Int, reply: ((Data?) -> Void)?) {
+        guard tunFD >= 0, !stopping else {
+            reply?(nil)
+            return
+        }
+        // A later edit is being looked up; it applies the whole list.
+        guard epoch == directSitesEpoch else {
+            reply?(Data([1]))
+            return
+        }
+        // Wait out a reconnect or another change to the settings.
+        if reasserting || applyingSettings {
+            guard tries < 20 else {
+                reply?(nil)
+                return
+            }
+            queue.asyncAfter(deadline: .now() + 0.5) {
+                self.applyDirectSites(fresh, epoch: epoch, tries: tries + 1, reply: reply)
+            }
+            return
+        }
+        // Read again, so the newest list wins.
+        guard let sites = loadDirectSites() else {
+            reply?(nil)
+            return
+        }
+        let addresses = sites.addresses(remember(fresh))
+        if addresses == siteAddresses {
+            reply?(Data([1]))
+            return
+        }
+        apply(serviceRoutes: serviceRoutes, siteAddresses: addresses) { applied in
+            if applied { self.log("Direct websites changed: \(addresses.count) addresses go direct") }
+            reply?(applied ? Data([1]) : nil)
+        }
+    }
+
+    /// Re-applies the current gateway settings with these exclusions. Call on `queue`,
+    /// with no other change to the settings under way.
+    private func apply(serviceRoutes routes: Set<VPNSubnet>, siteAddresses sites: [VPNSubnet],
+                       completion: @escaping (Bool) -> Void) {
+        guard let gatewaySettings else { return completion(false) }
         applyingSettings = true
-        setTunnelNetworkSettings(settings(gatewaySettings, adding: routes.union(saved))) { error in
+        setTunnelNetworkSettings(settings(gatewaySettings, service: routes, sites: sites)) { error in
             self.queue.async {
                 self.applyingSettings = false
                 let applied = error == nil && self.tunFD >= 0 && !self.stopping
                 if applied {
                     self.serviceRoutes = routes
-                    self.savedDirectRoutes = saved
-                    self.log("Refreshed mainland service routes (\(routes.count) DNS or test addresses)")
+                    self.siteAddresses = sites
                 }
-                reply?(applied ? Data([1]) : nil)
+                completion(applied)
                 if self.wanted != nil { self.applyWantedSettings() }
             }
         }
     }
 
-    private func loadSavedDirectRoutes() throws -> Set<VPNSubnet> {
-        guard chinaRoutes != nil else { return [] }
-        return Set(try SavedDirectRoute.load(profileID: profile.id).compactMap {
-            MainlandChinaRoutes.serviceHostRoute($0.address)
-        })
+    private func loadDirectSites() -> DirectSites? {
+        do {
+            return try DirectSitesStore.load(profileID: profile.id, mainlandChina: chinaRoutes != nil)
+        } catch {
+            log("Couldn’t load the direct websites", isError: true)
+            return nil
+        }
     }
 
-    private func protectedRoutes(in settings: NEPacketTunnelNetworkSettings) -> Set<VPNSubnet> {
-        let addresses = (settings.dnsSettings?.servers ?? []) + [settings.tunnelRemoteAddress]
-            + (settings.ipv4Settings?.addresses ?? []) + (settings.ipv6Settings?.addresses ?? [])
-        return Set(addresses.compactMap(VPNSubnet.init))
+    /// Stores fresh lookups; a site that found nothing keeps its last answers.
+    private func remember(_ fresh: [String: [String]]) -> DirectAddresses {
+        var found = DirectSitesStore.found(profileID: profile.id)
+        let before = found
+        found.remember(fresh)
+        if found != before { DirectSitesStore.save(found, profileID: profile.id) }
+        return found
     }
 
-    private func settings(_ base: NEPacketTunnelNetworkSettings,
-                          adding routes: Set<VPNSubnet>) -> NEPacketTunnelNetworkSettings {
-        guard !routes.isEmpty else { return base }
-        let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: base.tunnelRemoteAddress)
-        settings.mtu = base.mtu
-        settings.dnsSettings = base.dnsSettings
-        let eligible = routes.subtracting(protectedRoutes(in: base)).sorted { $0.address < $1.address }
+    /// The addresses of the direct websites for this connection, looked up before the
+    /// tunnel is installed. Blocks for a few seconds at most.
+    private func lookUpDirectSites() -> [VPNSubnet] {
+        // With chosen networks only, there is nothing to leave out.
+        guard !profile.routing.custom, let sites = loadDirectSites(), sites.enabled else { return [] }
+        let done = DispatchSemaphore(value: 0)
+        var fresh: [String: [String]] = [:]
+        SiteResolver.resolve(sites.activeHosts) {
+            fresh = $0
+            done.signal()
+        }
+        done.wait()
+        let addresses = sites.addresses(remember(fresh))
+        log("Direct websites: \(addresses.count) addresses (\(fresh.count) of \(sites.activeHosts.count) sites answered)")
+        return addresses
+    }
 
-        if let ipv4 = base.ipv4Settings {
-            let updated = NEIPv4Settings(addresses: ipv4.addresses, subnetMasks: ipv4.subnetMasks)
-            let existing = ipv4.excludedRoutes ?? []
-            let excludedHosts = Set(existing.filter { $0.destinationSubnetMask == "255.255.255.255" }.map(\.destinationAddress))
-            updated.includedRoutes = ipv4.includedRoutes
-            updated.excludedRoutes = existing + eligible.filter { !$0.ipv6 && !excludedHosts.contains($0.address) }
-                .map { NEIPv4Route(destinationAddress: $0.address, subnetMask: "255.255.255.255") }
-            settings.ipv4Settings = updated
-        }
-        if let ipv6 = base.ipv6Settings {
-            let updated = NEIPv6Settings(addresses: ipv6.addresses, networkPrefixLengths: ipv6.networkPrefixLengths)
-            let existing = ipv6.excludedRoutes ?? []
-            let excludedHosts = Set(existing.filter { $0.destinationNetworkPrefixLength.intValue == 128 }.map(\.destinationAddress))
-            updated.includedRoutes = ipv6.includedRoutes
-            updated.excludedRoutes = existing + eligible.filter { $0.ipv6 && !excludedHosts.contains($0.address) }
-                .map { NEIPv6Route(destinationAddress: $0.address, networkPrefixLength: 128) }
-            settings.ipv6Settings = updated
-        }
-        return settings
+    private func settings(_ base: NEPacketTunnelNetworkSettings, service: Set<VPNSubnet>,
+                          sites: [VPNSubnet]) -> NEPacketTunnelNetworkSettings {
+        // With chosen networks only, everything else is already direct.
+        TunnelRoutes.adding(to: base, serviceRoutes: service, siteAddresses: profile.routing.custom ? [] : sites)
     }
 
     private func ask(_ request: TunnelPrompt) -> TunnelReply? {
@@ -474,13 +543,14 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             let key = String(cString: cfg.key)
             ocb_config_free(&cfg)
 
-            do {
-                self.savedDirectRoutes = try self.loadSavedDirectRoutes()
-            } catch {
-                self.log("Couldn’t load saved direct routes", isError: true)
+            self.siteAddresses = self.lookUpDirectSites()
+            if self.stopping {
+                if self.sessionLock.withLock({ self._logOutOnStop }) { SessionStore.clear() }
+                self.finishSession()
+                return done(self.failure("Cancelled."))
             }
-            let protected = self.protectedRoutes(in: settings).map(\.address)
-            self.setTunnelNetworkSettings(self.settings(settings, adding: self.savedDirectRoutes)) { error in
+            let protected = TunnelRoutes.protectedRoutes(in: settings).map(\.address)
+            self.setTunnelNetworkSettings(self.settings(settings, service: [], sites: self.siteAddresses)) { error in
                 self.queue.async {
                     if error == nil {
                         self.installedKey = key
@@ -761,7 +831,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         installedKey = nil
         gatewaySettings = nil
         serviceRoutes = []
-        savedDirectRoutes = []
+        siteAddresses = []
         wanted = nil
         applyingSettings = false
         tunFD = -1
@@ -941,7 +1011,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
         log("Applying new tunnel settings from the server")
         applyingSettings = true
-        setTunnelNetworkSettings(settings(want.settings, adding: serviceRoutes.union(savedDirectRoutes))) { error in
+        setTunnelNetworkSettings(settings(want.settings, service: serviceRoutes, sites: siteAddresses)) { error in
             self.queue.async {
                 self.applyingSettings = false
                 if error == nil {
@@ -949,7 +1019,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                     self.gatewaySettings = want.settings
                     let addresses = (want.settings.ipv4Settings?.addresses ?? []) +
                         (want.settings.ipv6Settings?.addresses ?? []).filter { $0 != "fd00:ca::1" }
-                    let protected = self.protectedRoutes(in: want.settings).map(\.address)
+                    let protected = TunnelRoutes.protectedRoutes(in: want.settings).map(\.address)
                     self.sessionLock.withLock {
                         self.snapshot?.address = addresses.joined(separator: " · ")
                         self.snapshot?.protectedRouteAddresses = protected
@@ -1069,74 +1139,15 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     }
 
     private func networkSettings(_ cfg: ocb_config) -> NEPacketTunnelNetworkSettings {
-        let routing = profile.routing
         func str(_ p: UnsafeMutablePointer<CChar>?) -> String? { p.map { String(cString: $0) } }
         func lines(_ p: UnsafeMutablePointer<CChar>?) -> [String] {
             (str(p) ?? "").split(separator: "\n").map(String.init)
         }
-
-        let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: str(cfg.gateway) ?? server)
-        let custom = routing.custom ? routing.routes : nil
-        let includes = lines(cfg.split_includes)
-        let tunnelAll = custom == nil && includes.isEmpty
-        let dns = [cfg.dns.0, cfg.dns.1, cfg.dns.2].compactMap(str)
-        let dnsRoutes = custom != nil && routing.vpnDNS ? dns.compactMap(VPNSubnet.init) : []
-        let selected = (custom ?? []) + dnsRoutes
-        let gatewayDNSHosts = chinaRoutes == nil ? [] : dns.compactMap(VPNSubnet.init)
-        let dnsHostSet = Set(gatewayDNSHosts)
-        let gatewayExclusions = lines(cfg.split_excludes)
-        func v4Route(_ subnet: VPNSubnet) -> NEIPv4Route? {
-            Self.ipv4Route("\(subnet.address)/\(subnet.prefix)")
-        }
-        func v6Route(_ subnet: VPNSubnet) -> NEIPv6Route {
-            NEIPv6Route(destinationAddress: subnet.address, networkPrefixLength: NSNumber(value: subnet.prefix))
-        }
-
-        let v4 = NEIPv4Settings(addresses: [str(cfg.addr) ?? "0.0.0.0"], subnetMasks: [str(cfg.netmask) ?? "255.255.255.255"])
-        let gatewayV4Routes: [NEIPv4Route] = tunnelAll ? [.default()] : includes.compactMap(Self.ipv4Route)
-        v4.includedRoutes = custom == nil ? gatewayV4Routes + gatewayDNSHosts.filter { !$0.ipv6 }.compactMap(v4Route)
-            : selected.filter { !$0.ipv6 }.compactMap(v4Route)
-        let chinaV4Exclusions = (chinaRoutes?.ipv4 ?? []).filter { !dnsHostSet.contains($0) }.compactMap(v4Route)
-        v4.excludedRoutes = custom == nil ? gatewayExclusions.compactMap(Self.ipv4Route) + chinaV4Exclusions : []
-        settings.ipv4Settings = v4
-
-        let chinaV6Exclusions = (chinaRoutes?.ipv6 ?? []).filter { !dnsHostSet.contains($0) }.map(v6Route)
-        let gatewayV6Exclusions = gatewayExclusions.compactMap(VPNSubnet.init).filter(\.ipv6).map(v6Route)
-        if let a6 = str(cfg.addr6), let slash = a6.firstIndex(of: "/"), let len = Int(a6[a6.index(after: slash)...]) {
-            let v6 = NEIPv6Settings(addresses: [String(a6[..<slash])], networkPrefixLengths: [NSNumber(value: len)])
-            let routes = custom == nil ? includes.compactMap(VPNSubnet.init) : selected
-            let included: [NEIPv6Route] = tunnelAll ? [.default()] : routes.filter(\.ipv6).map(v6Route)
-            v6.includedRoutes = included + gatewayDNSHosts.filter(\.ipv6).map(v6Route)
-            if custom == nil { v6.excludedRoutes = gatewayV6Exclusions + chinaV6Exclusions }
-            settings.ipv6Settings = v6
-        } else if tunnelAll || selected.contains(where: \.ipv6) {
-            // No IPv6 on the VPN. Route IPv6 into the tunnel anyway so it's dropped,
-            // as Cisco does ("Drop All Traffic"), instead of leaking around the VPN.
-            let v6 = NEIPv6Settings(addresses: ["fd00:ca::1"], networkPrefixLengths: [128])
-            v6.includedRoutes = tunnelAll ? [.default()] : selected.filter(\.ipv6).map(v6Route)
-            if custom == nil { v6.excludedRoutes = chinaV6Exclusions }
-            settings.ipv6Settings = v6
-        }
-
-        if !dns.isEmpty, custom == nil || routing.vpnDNS {
-            let d = NEDNSSettings(servers: dns)
-            if let domain = str(cfg.domain) { d.searchDomains = domain.split(separator: " ").map(String.init) }
-            let splitDNS = lines(cfg.split_dns)
-            d.matchDomains = tunnelAll || custom != nil ? [""] : (splitDNS.isEmpty ? d.searchDomains : splitDNS)
-            settings.dnsSettings = d
-        }
-        if cfg.mtu > 0 { settings.mtu = NSNumber(value: cfg.mtu) }
-        return settings
-    }
-
-    /// "10.0.0.0/255.0.0.0" or "10.0.0.0/8" → route. IPv6 entries are skipped.
-    private static func ipv4Route(_ route: String) -> NEIPv4Route? {
-        let parts = route.split(separator: "/").map(String.init)
-        guard parts.count == 2, !parts[0].contains(":") else { return nil }
-        if parts[1].contains(".") { return NEIPv4Route(destinationAddress: parts[0], subnetMask: parts[1]) }
-        guard let bits = Int(parts[1]), (0...32).contains(bits) else { return nil }
-        let mask = bits == 0 ? 0 : UInt32.max << (32 - UInt32(bits))
-        let dotted = [24, 16, 8, 0].map { String((mask >> UInt32($0)) & 0xff) }.joined(separator: ".")
-        return NEIPv4Route(destinationAddress: parts[0], subnetMask: dotted)
+        let gateway = GatewayConfig(
+            gateway: str(cfg.gateway), address: str(cfg.addr), netmask: str(cfg.netmask), address6: str(cfg.addr6),
+            dns: [cfg.dns.0, cfg.dns.1, cfg.dns.2].compactMap(str), domain: str(cfg.domain),
+            splitDNS: lines(cfg.split_dns), includes: lines(cfg.split_includes),
+            excludes: lines(cfg.split_excludes), mtu: Int(cfg.mtu))
+        return TunnelRoutes.settings(gateway, routing: profile.routing, server: server, chinaRoutes: chinaRoutes)
     }
 }

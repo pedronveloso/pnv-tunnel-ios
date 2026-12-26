@@ -18,6 +18,8 @@ final class VPNController: ObservableObject {
     @Published private(set) var starting = false
     @Published var showsPrivacyDisclosure = false
     @Published private(set) var activeProfile: VPNProfile?
+    /// How many direct websites each profile sends direct, for the home screen.
+    @Published private(set) var directSiteCounts: [UUID: Int] = [:]
 
     var selected: VPNProfile? { profiles.first { $0.id == selectedID } }
     struct RouteTestSession: Equatable {
@@ -46,12 +48,14 @@ final class VPNController: ObservableObject {
             if selectedID == nil { selectedID = profile.id }
         }
         persistProfiles()
+        directSitesChanged()
     }
 
     func delete(_ profile: VPNProfile) {
         guard selectedID != profile.id || (!isConnected && !isBusy) else { return }
         profiles.removeAll { $0.id == profile.id }
         profile.forget()
+        DirectSitesStore.forget(profileID: profile.id)
         for suffix in [".ca", ".certificate", ".key"] { KeychainItem.delete(profile.id.uuidString + suffix) }
         if selectedID == profile.id { selectedID = profiles.first?.id }
         inOrder {
@@ -102,74 +106,34 @@ final class VPNController: ObservableObject {
         return false
     }
 
-    func eligibleDirectRoutes(_ results: [RouteProbe.Result], session: RouteTestSession) -> [SavedDirectRoute] {
-        guard session == directRouteSession, let protected = snapshot?.protectedRouteAddresses else { return [] }
-        let protectedAddresses = Set(protected)
-        var seen = Set<SavedDirectRoute>()
-        return results.compactMap(\.directRoute).filter {
-            !protectedAddresses.contains($0.address) && seen.insert($0).inserted
-        }
+    /// Reads the profiles' direct websites, moving routes saved by earlier versions
+    /// into them.
+    func directSitesChanged() {
+        directSiteCounts = Dictionary(profiles.map { profile in
+            let list = try? DirectSitesStore.load(profileID: profile.id,
+                                                  mainlandChina: profile.routing.mode == .mainlandChinaDirect)
+            return (profile.id, list?.enabled == true ? list?.sites.filter(\.on).count ?? 0 : 0)
+        }, uniquingKeysWith: { first, _ in first })
     }
 
-    /// Save in one Keychain write, then ask the extension to reload the saved list.
-    func addDirectRoutes(_ results: [RouteProbe.Result], session: RouteTestSession) async throws -> Bool {
-        let incoming = eligibleDirectRoutes(results, session: session)
-        guard !incoming.isEmpty else { throw DirectRouteError.stale }
-        let saved = try SavedDirectRoute.load(profileID: session.profileID)
-        var known = Set(saved)
-        let additions = incoming.filter { known.insert($0).inserted }
-        guard known.count <= 128 else { throw DirectRouteError.limit }
-        if !additions.isEmpty {
-            try SavedDirectRoute.save(saved + additions, profileID: session.profileID)
-        }
-        await initialServiceRefresh?.value
-        return await updateMainlandServiceRoutes(nil, session: session)
-    }
-
-    /// The caller saves the removal first so both an on-demand start and this
-    /// live refresh see the same list.
-    func applyDirectRouteRemoval(profileID: UUID) async -> Bool {
-        guard let session = directRouteSession, session.profileID == profileID else { return true }
+    /// Asks the tunnel to take the profile's changed direct websites. False if it's
+    /// connected with this profile and couldn't.
+    func applyDirectSites(profileID: UUID) async -> Bool {
+        guard isConnected, let active = activeProfile, active.id == profileID else { return true }
+        guard !active.routing.custom else { return true }
+        let applied = await message(.updateDirectSites(profileID: profileID)) == Data([1])
+        // The mainland service addresses include the listed sites: look them up again, so
+        // a site just removed doesn't stay direct through those.
+        guard applied, let session = directRouteSession, session.profileID == profileID else { return applied }
         await initialServiceRefresh?.value
         let addresses = await resolvedServiceAddresses(profileID: profileID)
         return await updateMainlandServiceRoutes(addresses.sorted(), session: session)
     }
 
-    func reconnectForDirectRoutes(profileID: UUID) async -> Bool {
-        guard let profile = profiles.first(where: { $0.id == profileID }),
-              profile.routing.mode == .mainlandChinaDirect, selectedID == profileID,
-              !isBusy, let connection = manager?.connection else { return false }
-        if isConnected {
-            guard activeProfile?.id == profileID else { return false }
-            await disconnect()
-            await VPNQuickControl.wait(connection, whileIn: [.connected, .disconnecting, .reasserting], upTo: 8)
-        }
-        guard !Task.isCancelled, selectedID == profileID,
-              [.disconnected, .invalid].contains(connection.status) else { return false }
-        await connect()
-        let deadline = Date().addingTimeInterval(160)
-        while !Task.isCancelled, selectedID == profileID, Date() < deadline {
-            if directRouteSession?.profileID == profileID { return true }
-            if !isBusy && !isConnected { return false }
-            try? await Task.sleep(for: .milliseconds(200))
-        }
-        return false
-    }
-
-    enum DirectRouteError: LocalizedError {
-        case stale, limit
-
-        var errorDescription: String? {
-            switch self {
-            case .stale: "These results no longer match the active VPN. Run the test again."
-            case .limit: "This profile already has the maximum number of saved routes. Remove a saved route and try again."
-            }
-        }
-    }
-
     private func resolvedServiceAddresses(profileID: UUID) async -> Set<String> {
-        let saved = (try? SavedDirectRoute.load(profileID: profileID)) ?? []
-        return await RouteProbe.resolveMainlandServices(saved: saved)
+        let mainlandChina = activeProfile?.routing.mode == .mainlandChinaDirect
+        let list = try? DirectSitesStore.load(profileID: profileID, mainlandChina: mainlandChina)
+        return await RouteProbe.resolveMainlandServices(listed: list?.activeHosts ?? [])
     }
 
     /// Refresh from the phone's resolver, then check new connections. A CDN
@@ -301,6 +265,7 @@ final class VPNController: ObservableObject {
         autoNetworks = defaults.stringArray(forKey: "autoNetworks") ?? []
         stayConnected = defaults.object(forKey: "stayConnected") as? Bool ?? true
         if selected == nil { selectedID = profiles.first?.id }
+        directSitesChanged()
     }
 
     var isConnected: Bool { status == .connected }

@@ -68,8 +68,8 @@ struct VPNProfile: Codable, Identifiable, Hashable {
         }
 
         var summary: String {
-            if mode == .mainlandChinaDirect { return "Custom routing" }
-            guard custom, let routes else { return "Use routes from the VPN server" }
+            if mode == .mainlandChinaDirect { return "Mainland China goes direct" }
+            guard custom, let routes else { return "Routes from the VPN server" }
             return "\(routes.count) \(routes.count == 1 ? "network" : "networks") use the VPN"
         }
     }
@@ -97,7 +97,6 @@ struct VPNProfile: Codable, Identifiable, Hashable {
     func forget() {
         for key in [credentialKey, pinKey, tokenKey] { KeychainItem.delete(key) }
         SavedSessionItem.clear(for: id)
-        SavedDirectRoute.forget(profileID: id)
     }
 }
 
@@ -189,6 +188,7 @@ enum TunnelMessage: Codable {
     case status
     case answer(TunnelReply)
     case updateMainlandServiceRoutes(profileID: UUID, connectedAt: Date, addresses: [String]?)
+    case updateDirectSites(profileID: UUID)
 }
 
 struct TunnelState: Codable {
