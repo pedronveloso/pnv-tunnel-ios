@@ -63,8 +63,9 @@ final class LiveActivityController {
             work.enqueue { await running.update(content) }
             return
         }
-        // Starting one needs the app in front.
-        guard inFront, ActivityAuthorizationInfo().areActivitiesEnabled,
+        // Starting one needs the app in front. None is started for a connection on its way
+        // out: a Disconnect from a Shortcut may just have ended it.
+        guard inFront, phase != .disconnecting, ActivityAuthorizationInfo().areActivitiesEnabled,
               defaults.object(forKey: Self.dismissedKey) == nil,
               let activity = try? Activity.request(attributes: ConnectionAttributes(profileName: profileName),
                                                    content: Self.content(state)) else { return }

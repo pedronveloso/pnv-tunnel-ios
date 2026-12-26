@@ -17,6 +17,8 @@ final class ActivityRulesTests: XCTestCase {
         XCTAssertEqual(dismissal(100, session: 100.000001), 100.000001)
         XCTAssertEqual(dismissal(100, session: nil), 100)
         XCTAssertNil(dismissal(100, session: 200))
+        // A new swipe replaces what was remembered.
+        XCTAssertEqual(dismissal(100, swiped: true, start: 200, session: 200), 200)
     }
 
     func testSwipeOfAnOldConnectionDoesNotHideTheNewOne() {
@@ -40,6 +42,8 @@ final class ActivityRulesTests: XCTestCase {
         let rates = try XCTUnwrap(ActivityRules.rates(from: first, to: next, after: 0.5))
         XCTAssertEqual(rates.received, 8_000)
         XCTAssertEqual(rates.sent, 1_600)
+        let atLimit = try XCTUnwrap(ActivityRules.rates(from: first, to: next, after: 5))
+        XCTAssertEqual(atLimit.received, 800)
         let resumed = try XCTUnwrap(ActivityRules.rates(from: first, to: next, after: 60))
         XCTAssertEqual(resumed.received, 0)
         XCTAssertEqual(resumed.sent, 0)
