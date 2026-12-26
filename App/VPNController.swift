@@ -35,6 +35,7 @@ final class VPNController: ObservableObject {
     }
 
     private var polling: Task<Void, Never>?
+    private let liveActivity = LiveActivityController()
     private var initialServiceRefresh: Task<Void, Never>?
     private var serviceRefreshSession: Date?
     private var observedServiceRoutes: (connectedAt: Date, addresses: Set<String>)?
@@ -239,15 +240,16 @@ final class VPNController: ObservableObject {
                         refreshServicesOnConnection(sample)
                         let now = Date()
                         if let (previous, date) = previousSample,
-                           previous.connectedAt == sample.connectedAt,
-                           sample.received >= previous.received, sample.sent >= previous.sent {
-                            let seconds = max(0.1, now.timeIntervalSince(date))
-                            rates = (Double(sample.received - previous.received) * 8 / seconds,
-                                     Double(sample.sent - previous.sent) * 8 / seconds)
+                           let latest = ActivityRules.rates(from: previous, to: sample,
+                                                            after: now.timeIntervalSince(date)) {
+                            rates = latest
                         }
                         previousSample = (sample, now)
                     }
                 }
+                // Also with nothing read, as while a login is waiting: a Live Activity
+                // not updated for a few seconds is shown as out of date.
+                if isConnected || isBusy { syncLiveActivity() }
                 try? await Task.sleep(for: .milliseconds(500))
             }
         }
@@ -298,12 +300,44 @@ final class VPNController: ObservableObject {
         let existing = (try? await NETunnelProviderManager.loadAllFromPreferences())?.first
         manager = existing ?? NETunnelProviderManager()
         observeStatus()
+        syncLiveActivity()
         pollTunnel()
         if existing != nil, UserDefaults.standard.integer(forKey: "onDemandRulesVersion") < Self.onDemandRulesVersion {
             inOrder { await self.applyOnDemand() } // records the version once saved
         }
         armOnDemandIfConnected() // e.g. connected from Control Center while the app wasn't running
         disarmIfNothingToRejoin()
+    }
+
+    /// Shows the connection as it is now in the Live Activity. `inFront` is passed
+    /// when the scene is changing, before UIKit reports it.
+    func syncLiveActivity(inFront: Bool? = nil) {
+        // Not before the configuration has loaded: an activity from the last launch
+        // may still be right.
+        guard manager != nil else { return }
+        let phase: ConnectionAttributes.ContentState.Phase? = switch status {
+        case .connected: .connected
+        case .reasserting: .reconnecting
+        case .connecting: .connecting
+        case .disconnecting: .disconnecting
+        default: starting ? .connecting : nil
+        }
+        // Switching profiles, the last one is still "active" until this one starts.
+        let profile = starting && status == .disconnected ? selected : activeProfile ?? selected
+        liveActivity.sync(phase: phase, profileName: profile?.name, snapshot: snapshot,
+                          sampledAt: previousSample?.1, rates: rates, inFront: inFront)
+    }
+
+    /// The last update before the app leaves the front: no speeds, and when it was read.
+    func enterBackground() {
+        let app = UIApplication.shared
+        let task = BackgroundTask()
+        task.id = app.beginBackgroundTask(withName: "Update the Live Activity") { task.end() }
+        syncLiveActivity(inFront: false)
+        Task { @MainActor in
+            await liveActivity.flush()
+            task.end()
+        }
     }
 
     /// Re-reads the VPN status, e.g. on returning from the Duo app.
@@ -331,6 +365,7 @@ final class VPNController: ObservableObject {
             return
         }
         starting = true
+        syncLiveActivity() // started now, while the app is surely in front
         defer {
             starting = false
             refresh()
@@ -380,6 +415,11 @@ final class VPNController: ObservableObject {
             await VPNQuickControl.wait(c, whileIn: [.connecting], upTo: 120)
             self.refresh() // arms if it's up (statusChanged)
             await self.lastQueued?.value
+            // Give the Live Activity the start time before iOS suspends the app.
+            for _ in 0..<20 where self.isConnected && self.snapshot == nil {
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            await self.liveActivity.flush()
             task.end()
         }
     }
@@ -439,12 +479,20 @@ final class VPNController: ObservableObject {
         lastError = nil
         guard let m = manager else { return }
         ConnectIntent.set(disconnected: true)
+        // Long enough to see it stop and end the Live Activity, even from a Shortcut
+        // or if you leave the app straight away.
+        let task = BackgroundTask()
+        task.id = UIApplication.shared.beginBackgroundTask(withName: "Disconnect") { task.end() }
+        defer { task.end() }
         await inOrder {
             try? await m.loadFromPreferences() // the Control Center toggle may have changed it
             m.isOnDemandEnabled = false // saved even if it reads off: another process may be arming it
             try? await m.saveToPreferences()
             m.connection.stopVPNTunnel()
         }.value
+        await VPNQuickControl.wait(m.connection, whileIn: [.connected, .connecting, .reasserting, .disconnecting], upTo: 10)
+        refresh()
+        await liveActivity.flush()
     }
 
     func toggle() async {
@@ -609,6 +657,7 @@ final class VPNController: ObservableObject {
         if VPNQuickControl.mayArm(status) { armOnDemandIfConnected() }
         if [.disconnected, .connecting].contains(status) { disarmIfNothingToRejoin() }
         VPNQuickControl.reloadControl()
+        syncLiveActivity()
         if status == .disconnected, old != .disconnected, !ConnectIntent.disconnected {
             m.connection.fetchLastDisconnectError { error in
                 Task { @MainActor in

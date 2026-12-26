@@ -7,6 +7,7 @@ struct PNVTunnelControls: WidgetBundle {
     var body: some Widget {
         VPNControl()
         VPNLoginControl()
+        ConnectionLiveActivity()
     }
 }
 
@@ -59,6 +60,8 @@ struct SetVPNIntent: SetValueIntent {
             }
         } else {
             try await VPNQuickControl.set(value)
+            // Best effort from this process; the app also ends it when it next runs.
+            if !value { await ConnectionAttributes.endAll() }
         }
         return .result()
     }

@@ -86,6 +86,7 @@ struct SettingsView: View {
     @EnvironmentObject private var vpn: VPNController
     @AppStorage("logTimestamp") private var timestamp = "Time only"
     @AppStorage("verboseDiagnostics") private var verbose = false
+    @AppStorage(LiveActivityController.enabledKey) private var liveActivity = true
     @State private var wifi = ""
 
     var body: some View {
@@ -108,6 +109,14 @@ struct SettingsView: View {
                 Text("Connection")
             } footer: {
                 Text("Reconnects an existing session after network changes. A new sign-in requires opening the app.")
+            }
+            Section {
+                Toggle("Live Activity", isOn: $liveActivity)
+                    .onChange(of: liveActivity) { _, _ in vpn.syncLiveActivity() }
+            } header: {
+                Text("Status")
+            } footer: {
+                Text("Shows the connection, traffic and Disconnect on the Lock Screen and in the Dynamic Island. Speed updates only while the app is open.")
             }
             Section("Log") {
                 Picker("Timestamp format", selection: $timestamp) {

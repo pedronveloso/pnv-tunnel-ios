@@ -136,6 +136,7 @@ struct ContentView: View {
         }
         .task { await vpn.load(); await handleQuickStart() }
         .onChange(of: scenePhase) { _, phase in
+            if phase == .background { vpn.enterBackground() }
             if phase == .active {
                 vpn.refresh()
                 Task { await handleQuickStart() }

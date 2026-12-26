@@ -24,6 +24,7 @@ targets:
       - path: App
         excludes: [PrivacyPolicy.md, PrivacyInfo.xcprivacy]
       - Shared
+      - Activity
       - path: App/PrivacyPolicy.md
         buildPhase: resources
       - path: App/PrivacyInfo.xcprivacy
@@ -48,6 +49,7 @@ targets:
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         NSLocalNetworkUsageDescription: PNV Tunnel uses local network access when you test a destination on your local network.
         UILaunchScreen: {}
+        NSSupportsLiveActivities: true
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
     entitlements:
       path: App/PNVTunnel.entitlements
@@ -93,7 +95,7 @@ targets:
   PNVTunnelControls:
     type: app-extension
     platform: iOS
-    sources: [Widgets, Shared]
+    sources: [Widgets, Shared, Activity]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: "$(PNV_APP_BUNDLE_ID).widgets"
