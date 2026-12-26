@@ -22,6 +22,7 @@ struct ConnectionLiveActivity: Widget {
                 DynamicIslandExpandedRegion(.leading) { view.title.font(.headline) }
                 DynamicIslandExpandedRegion(.trailing) {
                     Text(context.attributes.profileName).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                        .padding(.trailing, 8)
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     VStack(alignment: .leading, spacing: 8) {
