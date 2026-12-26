@@ -92,6 +92,8 @@ jobs:
               permissions: [
                 {action: "*", resource: "*", effect: "deny"},
                 {action: "read", resource: "README.md", effect: "allow"},
+                {action: "read", resource: "project.yml", effect: "allow"},
+                {action: "read", resource: "Vendor/patches/*", effect: "allow"},
                 {action: "read", resource: "App/*", effect: "allow"},
                 {action: "read", resource: "Shared/*", effect: "allow"},
                 {action: "read", resource: "Tunnel/*", effect: "allow"},
@@ -126,6 +128,7 @@ jobs:
           {
             # shellcheck disable=SC2016
             printf '### OpenCode review\n\nReviewed commit `%s`.\n\n' "${PR_HEAD:0:12}"
-            cat "$RUNNER_TEMP/review.md"
+            # A zero-width space after each @, so "@main" in the review notifies nobody.
+            perl -CSD -pe 's/@(?=\w)/\@\x{200B}/g' "$RUNNER_TEMP/review.md"
           } > "$RUNNER_TEMP/comment.md"
           gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/comment.md"

@@ -37,10 +37,16 @@ jobs:
 
       # Tests run first: they don't need the libraries, so they report early.
       - name: Test
+        timeout-minutes: 20
         run: |
           xcodebuild -project PNVTunnel.xcodeproj -scheme PNVTunnelTests \
             -destination 'platform=iOS Simulator,name=iPhone 17,OS=27.2' \
             -derivedDataPath build/dd -resultBundlePath build/Tests.xcresult test
+
+      # A simulator left booted can slow the small runner to a crawl for the steps below.
+      - name: Shut down the simulator
+        if: always()
+        run: xcrun simctl shutdown all
 
       - name: Upload the test results
         if: failure()
@@ -52,7 +58,7 @@ jobs:
 
       - name: Restore OpenSSL and OpenConnect
         id: vendor
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: Vendor/out
           key: vendor-xcode27.3-${{ hashFiles('Vendor/build-deps.sh', 'Vendor/patches/**') }}
@@ -62,6 +68,14 @@ jobs:
         run: |
           command -v pkg-config || brew install pkgconf
           Vendor/build-deps.sh
+
+      # Saved at once, so a later failure doesn't throw the build away.
+      - name: Save OpenSSL and OpenConnect
+        if: steps.vendor.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: Vendor/out
+          key: ${{ steps.vendor.outputs.cache-primary-key }}
 
       - name: Build the app and its extensions
         run: |
