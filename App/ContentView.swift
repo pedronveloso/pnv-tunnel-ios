@@ -45,20 +45,19 @@ struct ContentView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
                         connection.id("connection")
-                        if let profile = vpn.selected {
-                            Button { sheet = .routing(profile) } label: {
-                                row("Routing", detail: profile.routing.summary, icon: "point.topleft.down.to.point.bottomright.curvepath", trailing: "chevron.right")
-                            }
-                            .buttonStyle(.plain)
+                        if vpn.selected != nil {
                             section("Profiles") {
                                 ForEach(vpn.profiles) { profileRow($0) }
                             }
                         }
                         section("Network checks") {
-                            NavigationLink {
-                                RouteTestView()
-                            } label: {
-                                networkCheckLabel("Test routes")
+                            // The connected profile is the one that can be tested.
+                            if let profile = (vpn.isConnected ? vpn.activeProfile : nil) ?? vpn.selected {
+                                NavigationLink {
+                                    DirectSitesView(profileID: profile.id, routing: profile.routing)
+                                } label: {
+                                    networkCheckLabel("Test websites")
+                                }
                             }
                             Link(destination: URL(string: "https://www.whatismyip.com/")!) {
                                 networkCheckLabel("Check IP and location")
@@ -217,7 +216,35 @@ struct ContentView: View {
         .background(color.opacity(0.19), in: RoundedRectangle(cornerRadius: 30))
     }
 
+    private func routingSummary(_ profile: VPNProfile) -> String {
+        let count = profile.routing.custom ? 0 : vpn.directSiteCounts[profile.id] ?? 0
+        let sites = count == 0 ? "" : " · \(count) direct \(count == 1 ? "website" : "websites")"
+        return profile.routing.summary + sites
+    }
+
     private func profileRow(_ profile: VPNProfile) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            profileHeader(profile)
+            Button { sheet = .routing(profile) } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "arrow.triangle.branch").accessibilityHidden(true)
+                    Text(routingSummary(profile)).multilineTextAlignment(.leading)
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right").foregroundStyle(.secondary).accessibilityHidden(true)
+                }
+                .font(.subheadline)
+                .foregroundStyle(Color.vpnTint)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .padding(.horizontal, 14)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Split tunneling for \(profile.name): \(routingSummary(profile))")
+        }
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20))
+    }
+
+    private func profileHeader(_ profile: VPNProfile) -> some View {
         HStack(spacing: 4) {
             Button {
                 if vpn.selectedID == profile.id, vpn.isConnected || vpn.isBusy { return }

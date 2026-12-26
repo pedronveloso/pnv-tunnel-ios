@@ -116,3 +116,28 @@ targets:
       properties:
         com.apple.developer.networking.networkextension: [packet-tunnel-provider]
         keychain-access-groups: ["$(KEYCHAIN_GROUP)"]
+  # Logic tests only: no host app, since the app can't be built for the simulator
+  # (the VPN libraries are compiled for devices).
+  PNVTunnelTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - Tests
+      - Shared
+      - path: App/MainlandChinaCIDRs.txt
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: "$(PNV_APP_BUNDLE_ID).tests"
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  PNVTunnel:
+    build:
+      targets:
+        PNVTunnel: all
+  PNVTunnelTests:
+    build:
+      targets:
+        PNVTunnelTests: [test]
+    test:
+      targets: [PNVTunnelTests]

@@ -84,7 +84,7 @@ struct MainlandChinaRoutes {
     }
 }
 
-/// A user-approved exclusion. Only exact public IPs are installed at tunnel start.
+/// A route saved by an earlier version, now read only to migrate it to a direct website.
 struct SavedDirectRoute: Codable, Hashable, Identifiable {
     let address: String
     let hostname: String?
@@ -100,15 +100,7 @@ struct SavedDirectRoute: Codable, Hashable, Identifiable {
         return try JSONDecoder().decode([Self].self, from: Data(json.utf8))
     }
 
-    static func save(_ routes: [Self], profileID: UUID) throws {
-        guard KeychainItem.encode(routes, as: account(profileID)) else { throw StorageError() }
-    }
-
     static func forget(profileID: UUID) {
         KeychainItem.delete(account(profileID))
-    }
-
-    struct StorageError: LocalizedError {
-        var errorDescription: String? { "Couldn’t save the direct routes. Try again." }
     }
 }

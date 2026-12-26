@@ -72,7 +72,14 @@ struct ProfileEditor: View {
                         Button("Forget saved logins and certificates", role: .destructive) { confirmForget = true }
                     }
                 }
-                Section("Routing") { RoutingFields(routing: $profile.routing) }
+                Section {
+                    RoutingFields(routing: $profile.routing)
+                    DirectSitesLink(profileID: profile.id, routing: profile.routing)
+                } header: {
+                    Text("Split tunneling")
+                } footer: {
+                    Text("Choose what uses the VPN. Route changes apply on the next connection; direct websites apply right away.")
+                }
 
                 Section {
                     DisclosureGroup("Advanced", isExpanded: $advanced) {
@@ -99,7 +106,13 @@ struct ProfileEditor: View {
             .navigationTitle(adding ? "Add profile" : profile.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") {
+                        // A new profile's sites go with it.
+                        if adding { DirectSitesStore.forget(profileID: profile.id) }
+                        dismiss()
+                    }
+                }
                 ToolbarItem(placement: .confirmationAction) { Button("Save", action: commit).disabled(!valid) }
             }
             .fileImporter(isPresented: $showCredentialPicker,
@@ -193,16 +206,15 @@ struct RoutingEditor: View {
                 Section {
                     RoutingFields(routing: $profile.routing)
                 } footer: {
-                    Text("Changes apply on the next connection.")
+                    Text("Route changes apply on the next connection.")
                 }
                 Section {
-                    if profile.routing.mode == .mainlandChinaDirect {
-                        NavigationLink("Saved direct routes") { SavedDirectRoutesView(profileID: profile.id) }
-                    }
-                    NavigationLink("Test active routes") { RouteTestView() }
+                    DirectSitesLink(profileID: profile.id, routing: profile.routing)
+                } footer: {
+                    Text("Listed websites skip the VPN in every app. They are saved and applied right away.")
                 }
             }
-            .navigationTitle("Routing")
+            .navigationTitle("Split tunneling")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
@@ -214,53 +226,17 @@ struct RoutingEditor: View {
     }
 }
 
-private struct SavedDirectRoutesView: View {
+private struct DirectSitesLink: View {
     @EnvironmentObject private var vpn: VPNController
-    @State private var routes: [SavedDirectRoute] = []
-    @State private var status: String?
-    @State private var updating = false
     let profileID: UUID
+    let routing: VPNProfile.Routing
 
     var body: some View {
-        List {
-            if routes.isEmpty && status == nil {
-                Text("Use Test routes to save destinations that went through the VPN.")
-                    .foregroundStyle(.secondary)
-            }
-            ForEach(routes) { route in
-                VStack(alignment: .leading) {
-                    Text(route.hostname ?? route.address)
-                    if route.hostname != nil { Text(route.address).foregroundStyle(.secondary) }
-                }
-            }
-            .onDelete(perform: remove)
-            .deleteDisabled(updating)
-            if let status { Text(status).foregroundStyle(.secondary) }
-        }
-        .navigationTitle("Saved direct routes")
-        .toolbar { EditButton().disabled(updating || routes.isEmpty) }
-        .task {
-            do { routes = try SavedDirectRoute.load(profileID: profileID) }
-            catch { status = "Couldn’t load saved routes." }
-        }
-    }
-
-    private func remove(at offsets: IndexSet) {
-        var remaining = routes
-        remaining.remove(atOffsets: offsets)
-        do {
-            try SavedDirectRoute.save(remaining, profileID: profileID)
-            routes = remaining
-            status = nil
-        } catch {
-            status = error.localizedDescription
-            return
-        }
-        updating = true
-        Task {
-            let applied = await vpn.applyDirectRouteRemoval(profileID: profileID)
-            status = applied ? nil : "Routes removed. Reconnect to apply the change."
-            updating = false
+        NavigationLink {
+            DirectSitesView(profileID: profileID, routing: routing)
+        } label: {
+            let count = vpn.directSiteCounts[profileID] ?? 0
+            LabeledContent("Direct websites", value: routing.custom ? "Not used" : count == 0 ? "Off" : "\(count) on")
         }
     }
 }

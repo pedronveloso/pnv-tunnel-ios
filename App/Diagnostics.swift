@@ -168,6 +168,9 @@ struct AboutView: View {
             }
 
             Section {
+                Link(destination: URL(string: "https://tunnel.pnvdigital.com/")!) {
+                    Label("Website", systemImage: "globe")
+                }
                 Link(destination: URL(string: "https://tunnel.pnvdigital.com/privacy/")!) {
                     Label("Privacy Policy", systemImage: "hand.raised")
                 }

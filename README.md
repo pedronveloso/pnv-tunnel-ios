@@ -33,7 +33,28 @@ xcodebuild -project PNVTunnel.xcodeproj -scheme PNVTunnel -destination 'generic/
 3. From the source revision you intend to distribute, run `scripts/testflight.sh 1` with the next unused build number. It generates the Xcode project, builds the pinned dependencies, and creates a signed archive and locally exported IPA under `build/testflight/`. The directory also records the source revision and working tree status. Subsequent uploads need a new build number.
 4. Validate the archive in Xcode Organizer. Verify a signed build on an iPhone with an actual gateway, including the first-connection privacy notice, login, credential saving, Wi-Fi-to-cellular handoff, and Control Center. Upload the archive from Organizer when ready, then add it to the internal TestFlight group after processing. External testers need a separate group and [TestFlight App Review](https://developer.apple.com/help/app-store-connect/test-a-beta-version/invite-external-testers).
 
-The service refresh also resolves a curated hostname list based on [V2Fly Domain List Community](https://github.com/v2fly/domain-list-community/tree/ed62611d7bee44136a630e233c29e4cd07cf155c/data). In **Test routes**, use **Add direct route** or **Add all to direct routes** on results marked **Through VPN**. The app saves the observed IP and, where available, the hostname for the active profile. Manage these exceptions in **Routing → Saved direct routes**.
+The service refresh also resolves a curated hostname list based on [V2Fly Domain List Community](https://github.com/v2fly/domain-list-community/tree/ed62611d7bee44136a630e233c29e4cd07cf155c/data).
+
+## Direct websites
+
+Each profile has a list of sites that skip the VPN, under **Split tunneling → Direct websites**. It works with the server’s routes and with mainland China routing; a profile that sends only chosen networks through the VPN has nothing to leave out. The list starts with sample sites and is off until you turn it on. When the VPN connects, the packet tunnel looks each name and its `www.` name up on the Wi-Fi or cellular network, and excludes the /24 (IPv4) or /48 (IPv6) around every public address. A block that holds the tunnel’s DNS server or the gateway is not excluded; the single addresses in it are. A site that doesn’t answer keeps its last addresses. Changes apply to a live connection.
+
+With the VPN connected, test one site or all of them. Each row shows **Direct**, **VPN** or **No answer**, and an address that went through the VPN can be added. Routes saved by earlier versions become entries in this list.
+
+## Tests
+
+Unit tests cover the routes: every bundled mainland China range stays excluded, site exclusions only add to them, and protected addresses stay in the tunnel. They need no VPN libraries.
+
+```sh
+xcodegen generate
+xcodebuild -project PNVTunnel.xcodeproj -scheme PNVTunnelTests -destination 'platform=iOS Simulator,name=iPhone 17' test
+```
+
+## Continuous integration
+
+Every pull request, and every push to `main`, runs `.github/workflows/ci.yml`: the unit tests, then an unsigned build of the app and its extensions. The built OpenSSL and OpenConnect libraries are cached until `Vendor/build-deps.sh` or a patch changes.
+
+`.github/workflows/opencode-review.yml` adds an advisory AI review to pull requests from repository members (not drafts, forks or bots). It needs an `OPENCODE_API_KEY` repository secret and does nothing without it. Dependabot updates the pinned GitHub Actions monthly; OpenSSL, OpenConnect and XcodeGen are updated by hand.
 
 ## License notices and rebuilding
 

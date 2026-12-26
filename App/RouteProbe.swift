@@ -7,7 +7,7 @@ enum RouteProbe {
         case vpn, direct, unknown, unreachable
     }
 
-    struct Result: Identifiable {
+    struct Result: Identifiable, Equatable {
         let destination: String
         let remoteIP: String?
         let localIP: String?
@@ -15,15 +15,9 @@ enum RouteProbe {
 
         var id: String { destination }
 
-        var directRoute: SavedDirectRoute? {
-            guard outcome == .vpn, let remoteIP, let route = MainlandChinaRoutes.serviceHostRoute(remoteIP) else { return nil }
-            let hostname: String?
-            if case .name(let name, _) = RouteProbe.host(destination), name.contains(".") {
-                hostname = name.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
-            } else {
-                hostname = nil
-            }
-            return SavedDirectRoute(address: route.address, hostname: hostname)
+        /// The destination's address, if it's one that can be left out of the VPN.
+        var publicAddress: String? {
+            remoteIP.flatMap(MainlandChinaRoutes.serviceHostRoute)?.address
         }
     }
 
@@ -79,10 +73,10 @@ enum RouteProbe {
         }
     }()
 
-    static func resolveMainlandServices(saved: [SavedDirectRoute]) async -> Set<String> {
+    static func resolveMainlandServices(listed: [String]) async -> Set<String> {
         let primary = MainlandChinaRoutes.presets.map(\.1)
         var seen = Set<String>()
-        let hostnames = (primary + saved.compactMap(\.hostname) + mainlandHostnames).filter { seen.insert($0).inserted }
+        let hostnames = (primary + listed + mainlandHostnames).filter { seen.insert($0).inserted }
         return await withTaskGroup(of: (Int, Set<String>).self) { group in
             var answers: [Int: Set<String>] = [:]
             for (index, hostname) in hostnames.enumerated() {
@@ -98,7 +92,7 @@ enum RouteProbe {
                 }
             }
             for await (index, resolved) in group { answers[index] = resolved }
-            // Keep the test endpoints and saved hosts ahead of the supplemental catalog.
+            // Keep the test endpoints and listed sites ahead of the supplemental catalog.
             var addresses = Set<String>()
             for index in hostnames.indices {
                 for address in (answers[index] ?? []).sorted() {
