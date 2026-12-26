@@ -170,7 +170,7 @@ struct DirectSitesView: View {
             }
         } header: {
             let count = sites.sites.filter(\.on).reduce(0) { $0 + addresses(of: $1).count }
-            Text("\(sites.sites.count) sites · \(count) addresses")
+            Text("\(sites.sites.count) \(sites.sites.count == 1 ? "site" : "sites") · \(count) \(count == 1 ? "address" : "addresses")")
         } footer: {
             if let date = found.lookedUpAt {
                 Text("Addresses looked up \(date.formatted(.relative(presentation: .named))). They are looked up again each time the VPN connects.")
