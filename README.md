@@ -8,7 +8,7 @@ Add a server by address, select a bundled CyberFly list, or preview an AnyConnec
 
 ## Live Activity
 
-While connected, the Lock Screen and Dynamic Island show the status, totals, speed and a Disconnect button. Turn it off in **Settings**. Only the app can update it (the packet tunnel extension cannot, and there is no push server), so speed and the running time show only while the app is open. In the background it shows what was last read and when. If the VPN stops while the app isn’t running, the activity stays until you next open the app. iOS ends a Live Activity after eight hours; opening the app starts a new one.
+While connected, the Lock Screen and Dynamic Island show the status, totals, speed and a Disconnect button. Turn it off in **Settings**. Only the app can update it (the packet tunnel extension cannot, and there is no push server), so speed and the running time show only while the app is open. In the background it shows what was last read and when. If the VPN stops while the app isn’t running, including from the Control Center toggle, the activity may stay until you next open the app. iOS ends a Live Activity after eight hours; opening the app starts a new one.
 
 ## Mainland China routing
 

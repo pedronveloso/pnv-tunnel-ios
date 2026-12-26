@@ -257,8 +257,10 @@ final class VPNController: ObservableObject {
                            previous.connectedAt == sample.connectedAt,
                            sample.received >= previous.received, sample.sent >= previous.sent {
                             let seconds = max(0.1, now.timeIntervalSince(date))
-                            rates = (Double(sample.received - previous.received) * 8 / seconds,
-                                     Double(sample.sent - previous.sent) * 8 / seconds)
+                            // Across a suspension this would be a long average, not a speed.
+                            rates = seconds > 5 ? (0, 0)
+                                : (Double(sample.received - previous.received) * 8 / seconds,
+                                   Double(sample.sent - previous.sent) * 8 / seconds)
                         }
                         previousSample = (sample, now)
                         syncLiveActivity()
@@ -335,8 +337,10 @@ final class VPNController: ObservableObject {
         case .disconnecting: .disconnecting
         default: starting ? .connecting : nil
         }
-        liveActivity.sync(phase: phase, profileName: (activeProfile ?? selected)?.name,
-                          snapshot: snapshot, rates: rates, inFront: inFront)
+        // Switching profiles, the last one is still "active" until this one starts.
+        let profile = starting && status == .disconnected ? selected : activeProfile ?? selected
+        liveActivity.sync(phase: phase, profileName: profile?.name, snapshot: snapshot,
+                          sampledAt: previousSample?.1, rates: rates, inFront: inFront)
     }
 
     /// The last update before the app leaves the front: no speeds, and when it was read.
@@ -426,6 +430,11 @@ final class VPNController: ObservableObject {
             await VPNQuickControl.wait(c, whileIn: [.connecting], upTo: 120)
             self.refresh() // arms if it's up (statusChanged)
             await self.lastQueued?.value
+            // Give the Live Activity the start time before iOS suspends the app.
+            for _ in 0..<20 where self.isConnected && self.snapshot == nil {
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            await self.liveActivity.flush()
             task.end()
         }
     }
@@ -485,12 +494,20 @@ final class VPNController: ObservableObject {
         lastError = nil
         guard let m = manager else { return }
         ConnectIntent.set(disconnected: true)
+        // Long enough to see it stop and end the Live Activity, even from a Shortcut
+        // or if you leave the app straight away.
+        let task = BackgroundTask()
+        task.id = UIApplication.shared.beginBackgroundTask(withName: "Disconnect") { task.end() }
+        defer { task.end() }
         await inOrder {
             try? await m.loadFromPreferences() // the Control Center toggle may have changed it
             m.isOnDemandEnabled = false // saved even if it reads off: another process may be arming it
             try? await m.saveToPreferences()
             m.connection.stopVPNTunnel()
         }.value
+        await VPNQuickControl.wait(m.connection, whileIn: [.connected, .connecting, .reasserting, .disconnecting], upTo: 10)
+        refresh()
+        await liveActivity.flush()
     }
 
     func toggle() async {
