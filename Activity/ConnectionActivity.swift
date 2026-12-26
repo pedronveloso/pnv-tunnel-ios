@@ -23,9 +23,6 @@ struct ConnectionAttributes: ActivityAttributes {
     }
 
     var profileName: String
-
-    /// A live update not followed by another within this long is out of date.
-    static let staleAfter: TimeInterval = 10
 }
 
 /// The Disconnect button on the Live Activity. A LiveActivityIntent runs in the app's

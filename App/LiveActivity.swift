@@ -14,8 +14,8 @@ final class LiveActivityController {
     private var last: (state: ConnectionAttributes.ContentState, sent: Date)?
     /// Activities asked to end that may not have yet.
     private var ending: Set<String> = []
-    /// The last request to ActivityKit, so updates and ends happen in order.
-    private var work: Task<Void, Never>?
+    /// Requests to ActivityKit, so updates and ends happen in order.
+    private let work = SerialWork()
 
     private var enabled: Bool { defaults.object(forKey: Self.enabledKey) as? Bool ?? true }
 
@@ -60,7 +60,7 @@ final class LiveActivityController {
                now.timeIntervalSince(last.sent) < (inFront ? 3 : 30) { return }
             last = (state, now)
             let content = Self.content(state)
-            enqueue { await running.update(content) }
+            work.enqueue { await running.update(content) }
             return
         }
         // Starting one needs the app in front.
@@ -79,20 +79,22 @@ final class LiveActivityController {
         guard phase != nil else { return defaults.removeObject(forKey: Self.dismissedKey) }
         let session = snapshot?.connectedAt.timeIntervalSince1970
         let shown = activities.first { $0.id == defaults.string(forKey: Self.shownKey) }
+        var swiped = false
         switch shown?.activityState {
         case .dismissed:
-            defaults.set(session ?? 0, forKey: Self.dismissedKey)
+            swiped = true
             defaults.removeObject(forKey: Self.shownKey)
         case .ended:
             // iOS's doing; clearing it away afterwards doesn't mean you want none.
             defaults.removeObject(forKey: Self.shownKey)
         default: break
         }
-        guard let session, let dismissed = defaults.object(forKey: Self.dismissedKey) as? Double else { return }
-        if dismissed == 0 {
-            defaults.set(session, forKey: Self.dismissedKey)
-        } else if dismissed != session {
-            defaults.removeObject(forKey: Self.dismissedKey) // a newer connection
+        if let dismissed = ActivityRules.dismissal(
+            stored: defaults.object(forKey: Self.dismissedKey) as? Double, swiped: swiped,
+            swipedStart: shown?.content.state.connectedAt?.timeIntervalSince1970, session: session) {
+            defaults.set(dismissed, forKey: Self.dismissedKey)
+        } else {
+            defaults.removeObject(forKey: Self.dismissedKey)
         }
     }
 
@@ -104,24 +106,16 @@ final class LiveActivityController {
                 defaults.removeObject(forKey: Self.shownKey)
             }
         }
-        enqueue {
+        work.enqueue {
             for activity in activities { await activity.end(nil, dismissalPolicy: .immediate) }
         }
     }
 
     private static func content(_ state: ConnectionAttributes.ContentState) -> ActivityContent<ConnectionAttributes.ContentState> {
-        ActivityContent(state: state, staleDate: state.live
-            ? Date().addingTimeInterval(ConnectionAttributes.staleAfter) : nil)
-    }
-
-    private func enqueue(_ operation: @escaping @Sendable () async -> Void) {
-        let previous = work
-        work = Task {
-            await previous?.value
-            await operation()
-        }
+        ActivityContent(state: state,
+                        staleDate: ActivityRules.staleDate(live: state.live, updatedAt: state.updatedAt))
     }
 
     /// Waits for what's been asked so far, e.g. before iOS suspends the app.
-    func flush() async { await work?.value }
+    func flush() async { await work.flush() }
 }

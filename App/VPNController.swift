@@ -240,18 +240,16 @@ final class VPNController: ObservableObject {
                         refreshServicesOnConnection(sample)
                         let now = Date()
                         if let (previous, date) = previousSample,
-                           previous.connectedAt == sample.connectedAt,
-                           sample.received >= previous.received, sample.sent >= previous.sent {
-                            let seconds = max(0.1, now.timeIntervalSince(date))
-                            // Across a suspension this would be a long average, not a speed.
-                            rates = seconds > 5 ? (0, 0)
-                                : (Double(sample.received - previous.received) * 8 / seconds,
-                                   Double(sample.sent - previous.sent) * 8 / seconds)
+                           let latest = ActivityRules.rates(from: previous, to: sample,
+                                                            after: now.timeIntervalSince(date)) {
+                            rates = latest
                         }
                         previousSample = (sample, now)
-                        syncLiveActivity()
                     }
                 }
+                // Also with nothing read, as while a login is waiting: a Live Activity
+                // not updated for a few seconds is shown as out of date.
+                if isConnected || isBusy { syncLiveActivity() }
                 try? await Task.sleep(for: .milliseconds(500))
             }
         }
