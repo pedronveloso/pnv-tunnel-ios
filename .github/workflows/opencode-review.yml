@@ -87,6 +87,7 @@ jobs:
           MODEL: opencode/deepseek-v4.1-flash-free
         run: &run_opencode |
           mkdir -p "$RUNNER_TEMP/opencode-home"
+          status=0
           env -i PATH="$PATH" HOME="$RUNNER_TEMP/opencode-home" \
             OPENCODE_API_KEY="$OPENCODE_API_KEY" \
             OPENCODE_DISABLE_PROJECT_CONFIG=1 \
@@ -94,13 +95,15 @@ jobs:
             "$RUNNER_TEMP/opencode" run --standalone --auto --format json \
               --agent pr-review --model "$MODEL" \
               "$(cat .github/opencode/review-prompt.md)" \
-              < /dev/null > "$RUNNER_TEMP/events.jsonl"
+              < /dev/null > "$RUNNER_TEMP/events.jsonl" || status=$?
           if grep -qF -- "$OPENCODE_API_KEY" "$RUNNER_TEMP/events.jsonl"; then
             echo "::error::The output contains the API key, so nothing will be posted."
             rm "$RUNNER_TEMP/events.jsonl"
             exit 1
           fi
+          # Runs after a failure too, as the reason is in the events.
           python3 .github/scripts/opencode_review.py check "$RUNNER_TEMP/events.jsonl"
+          exit "$status"
 
       - name: Review the diff (fallback model)
         if: steps.review_primary.outcome == 'failure'
