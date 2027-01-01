@@ -281,6 +281,10 @@ def prepare():
 def post(events_path):
     repo, number = pull()
     head = os.environ["HEAD_SHA"]
+    # Cancelling the run of an older push takes a moment, and its line numbers no longer fit.
+    if request(f"/repos/{repo}/pulls/{number}")["head"]["sha"] != head:
+        print("A newer PR revision is available. Skipping this review.")
+        return
     answer = read_answer(events_path)
     lines = {f["filename"]: annotate(f["patch"])[1] for f in changed_files() if f.get("patch")}
     previous = previous_findings()

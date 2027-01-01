@@ -1,5 +1,6 @@
 import json
 import unittest
+from unittest import mock
 
 import opencode_review as review
 
@@ -75,6 +76,13 @@ class ReviewTest(unittest.TestCase):
         self.assertNotIn("@main", comments[0]["body"])
         self.assertNotIn("@someone", comments[0]["body"])
         self.assertNotIn("@v7", review.review_body("Uses @v7.", [], [], True))
+
+    def test_a_review_of_an_older_revision_posts_nothing(self):
+        env = {"GITHUB_REPOSITORY": "o/r", "PR_NUMBER": "1", "HEAD_SHA": "old"}
+        with mock.patch.dict("os.environ", env):
+            with mock.patch.object(review, "request", return_value={"head": {"sha": "new"}}) as request:
+                review.post("unused")
+        request.assert_called_once_with("/repos/o/r/pulls/1")
 
     def test_a_clean_review_counts_as_reviewed(self):
         body = review.review_body("No issues.", [], [], True)
