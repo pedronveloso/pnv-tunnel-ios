@@ -54,7 +54,7 @@ xcodebuild -project PNVTunnel.xcodeproj -scheme PNVTunnelTests -destination 'pla
 
 Every pull request, and every push to `main`, runs `.github/workflows/ci.yml`: the unit tests, then an unsigned build of the app and its extensions. The built OpenSSL and OpenConnect libraries are cached until `Vendor/build-deps.sh` or a patch changes.
 
-`.github/workflows/opencode-review.yml` adds an advisory AI review to pull requests from repository members (not drafts, forks or bots). It needs an `OPENCODE_API_KEY` repository secret and does nothing without it. Dependabot updates the pinned GitHub Actions monthly; OpenSSL, OpenConnect and XcodeGen are updated by hand.
+`.github/workflows/opencode-review.yml` adds an advisory AI review to pull requests from repository members (not drafts, forks or bots), with findings as resolvable comments on the changed lines. It needs an `OPENCODE_API_KEY` repository secret and does nothing without it. Dependabot updates the pinned GitHub Actions monthly; OpenSSL, OpenConnect and XcodeGen are updated by hand.
 
 ## License notices and rebuilding
 
